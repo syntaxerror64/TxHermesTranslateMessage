@@ -18,7 +18,8 @@ composer can flip between the two.
 | Composer (▾ next to the send button) | Menu with the **auto-translate** switch and the target language — 108 languages, the full Google Translate set |
 | Send | The draft is translated through the engine cascade, then sent. The chat shows the translation |
 | Edit composer | A small translate icon appears next to its send button; clicking swaps the editor text between the original and the translation |
-| Settings ▸ Plugins ▸ Translate Guard | Mirrors the switch and language, shows live engine health (circuit breakers), and clears the translation cache |
+| Agent messages | A button on each agent reply translates it into your incoming language (default Russian; a second click restores the original). Auto-translation of incoming messages is on by default |
+| Settings ▸ Plugins ▸ Translate Guard | Both switches (outgoing/incoming) and languages, live engine health (circuit breakers), cache clearing, and a journal of the last 100 events (translations, engine failures, errors) |
 
 Default state: **auto-translate on**, target language **English**. Every language the cascade engines
 support is selectable (108 codes, ISO-639-1) — from Afrikaans to isiZulu.

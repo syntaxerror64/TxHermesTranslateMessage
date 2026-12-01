@@ -14,12 +14,12 @@
  * live engine (circuit-breaker) health.
  */
 import {
+  Codicon,
   COMPOSER_AREAS,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+  SearchField,
   Select,
   SelectContent,
   SelectItem,
@@ -31,7 +31,7 @@ import {
   usePluginI18n
 } from '@hermes/plugin-sdk'
 import { jsx, jsxs } from 'react/jsx-runtime'
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 
 const ID = 'translate-guard'
 
@@ -163,7 +163,8 @@ const CHEVRON_GLYPH =
 
 let ctx = null
 const listeners = new Set()
-let settings = { enabled: true, to: 'en' }
+const DEFAULTS = { enabled: true, to: 'en', incoming: true, incomingTo: 'ru' }
+let settings = { ...DEFAULTS }
 
 function emit() {
   listeners.forEach(listener => listener())
@@ -183,8 +184,14 @@ function useSettings() {
 }
 
 function saveSettings(patch) {
+  const prevIncoming = settings.incoming
   settings = { ...settings, ...patch }
   ctx.storage.set('local.settings', settings)
+  if (patch.incoming === false || patch.incomingTo !== undefined) {
+    // Language changed or auto off — drop stale blocks; the scanner re-applies.
+    document.querySelectorAll('.tg-translation').forEach(node => node.remove())
+  }
+  if (patch.incoming !== undefined && patch.incoming !== prevIncoming) incomingEpoch++
   emit()
 }
 
@@ -203,16 +210,89 @@ function rememberPair(translated, original) {
 }
 
 // --------------------------------------------------------------------------- //
-// Composer menu (▾) — autotranslate switch + language
+// Composer menu (▾) — search + favorites language picker
 // --------------------------------------------------------------------------- //
 
 function TranslateMenu() {
   const t = usePluginI18n(ID)
   const current = useSettings()
+  const listId = useId()
+  const [open, setOpen] = useState(false)
+  const [search, setSearch] = useState('')
+  const [active, setActive] = useState(0)
+  const [favorites, setFavorites] = useState(() => {
+    const stored = ctx.storage.get('local.langFavorites', [])
+    return Array.isArray(stored) ? stored : []
+  })
+  const searchRef = useRef(null)
 
-  return jsxs(DropdownMenu, {
+  // Fold case AND match the autonym: labels are Latin ("Russian") while a
+  // Russian user types "русский" — the language's own name is the label here.
+  const needle = search.trim().toLowerCase()
+  const filtered = needle
+    ? LANGS.filter(lang =>
+        lang.label.toLowerCase().includes(needle) ||
+        lang.code.includes(needle)
+      )
+    : LANGS
+
+  // Separate favorites and others; favorites first
+  const favSet = new Set(favorites)
+  const favLangs = filtered.filter(lang => favSet.has(lang.code))
+  const otherLangs = filtered.filter(lang => !favSet.has(lang.code))
+  // Flat list in render order — arrow keys walk this.
+  const rows = [
+    ...favLangs.map(lang => ({ kind: 'lang', lang })),
+    ...otherLangs.map(lang => ({ kind: 'lang', lang }))
+  ]
+
+  const selectLang = code => {
+    saveSettings({ to: code })
+    setOpen(false)
+  }
+
+  const toggleFav = code => {
+    const next = favSet.has(code)
+      ? favorites.filter(c => c !== code)
+      : [...favorites, code]
+    setFavorites(next)
+    ctx.storage.set('local.langFavorites', next)
+  }
+
+  const reset = () => {
+    setSearch('')
+    setActive(0)
+  }
+
+  // Every keystroke re-filters; keep the highlight on row 0.
+  const onSearch = value => {
+    setSearch(value)
+    setActive(0)
+  }
+
+  // Arrow keys cycle through the visible languages
+  const onKeyDown = event => {
+    if (rows.length === 0) return
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      setActive(i => (i + 1) % rows.length)
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      setActive(i => (i - 1 + rows.length) % rows.length)
+    } else if (event.key === 'Enter' && rows[active]) {
+      event.preventDefault()
+      selectLang(rows[active].lang.code)
+    }
+  }
+
+  return jsxs(Popover, {
+    open,
+    onOpenChange: value => {
+      setOpen(value)
+      if (!value) reset()
+    },
     children: [
-      jsx(DropdownMenuTrigger, {
+      jsx(PopoverTrigger, {
         asChild: true,
         children: jsx('button', {
           type: 'button',
@@ -234,45 +314,153 @@ function TranslateMenu() {
           ]
         })
       }),
-      jsx(DropdownMenuContent, {
+      jsx(PopoverContent, {
         align: 'start',
+        className: 'w-72 p-0',
+        onOpenAutoFocus: event => {
+          event.preventDefault()
+          searchRef.current?.focus()
+        },
         children: [
           jsx('div', {
-            className: 'flex items-center justify-between gap-3 px-2 py-1.5',
-            onClick: event => event.preventDefault(), // don't close the menu
+            className: 'flex flex-col gap-1.5 p-1.5',
             children: [
-              jsx('span', { className: 'text-xs', children: t('autoTranslate') }),
-              jsx(Switch, {
-                checked: current.enabled,
-                onCheckedChange: value => saveSettings({ enabled: value })
+              jsx(SearchField, {
+                placeholder: t('searchLanguage'),
+                value: search,
+                onChange: onSearch,
+                containerClassName: 'w-full',
+                inputRef: searchRef,
+                onKeyDown
+              }),
+              jsx('div', {
+                className: 'flex items-center justify-between gap-3 px-1',
+                children: [
+                  jsx('span', { className: 'text-xs', children: t('autoTranslate') }),
+                  jsx(Switch, {
+                    checked: current.enabled,
+                    onCheckedChange: value => saveSettings({ enabled: value })
+                  })
+                ]
+              }),
+              jsx('div', {
+                className: 'flex items-center justify-between gap-3 px-1',
+                children: [
+                  jsx('span', { className: 'text-xs', children: t('incomingAutoMenu') }),
+                  jsx(Switch, {
+                    checked: current.incoming,
+                    onCheckedChange: value => saveSettings({ incoming: value })
+                  })
+                ]
               })
             ]
           }),
-          jsx(DropdownMenuSeparator, {}),
-          jsx('div', {
-            // Ten rows (~17.5rem) stay visible; the rest scroll inside the menu.
-            // Inline: Tailwind never scans desktop-plugins, so utilities here have no CSS.
-            style: { maxHeight: '17.5rem', overflowY: 'auto' },
-            children: LANGS.map(lang =>
-              jsx(
-                DropdownMenuItem,
-                {
-                  onSelect: () => saveSettings({ to: lang.code }),
-                  children: jsxs('span', {
-                    className: 'flex w-full items-center justify-between',
-                    children: [
-                      jsx('span', { children: lang.label }),
-                      current.to === lang.code &&
-                        jsx('span', { className: 'opacity-70', children: '✓' })
-                    ]
-                  })
-                },
-                lang.code
-              )
-            )
+          jsx('div', { className: 'h-px bg-(--ui-stroke-tertiary)' }),
+          jsx(LangList, {
+            listId,
+            groups: [
+              favLangs.length > 0
+                ? { label: t('favorites'), langs: favLangs }
+                : null,
+              otherLangs.length > 0
+                ? { label: t('allLanguages'), langs: otherLangs }
+                : null
+            ].filter(Boolean),
+            active,
+            onActive: setActive,
+            selected: current.to,
+            favorites: favSet,
+            onSelect: selectLang,
+            onToggleFav: toggleFav,
+            t
           })
         ]
       })
+    ]
+  })
+}
+
+function LangList({ listId, groups, active, onActive, selected, favorites, onSelect, onToggleFav, t }) {
+  const rows = groups.flatMap(group => group.langs)
+  const listRef = useRef(null)
+
+  // Keep the active row in view as the user arrows through the list.
+  useEffect(() => {
+    const list = listRef.current
+    const row = list && list.querySelector(`[data-row-index="${active}"]`)
+    if (row && list) {
+      const rowTop = row.offsetTop
+      const rowBottom = rowTop + row.offsetHeight
+      if (rowTop < list.scrollTop) list.scrollTop = rowTop
+      else if (rowBottom > list.scrollTop + list.clientHeight) {
+        list.scrollTop = rowBottom - list.clientHeight
+      }
+    }
+  }, [active])
+
+  if (rows.length === 0) {
+    return jsx('div', {
+      className: 'px-2 py-1.5 text-xs text-(--ui-text-tertiary)',
+      children: t('noLanguagesFound')
+    })
+  }
+
+  let index = 0
+  return jsx('div', {
+    id: listId,
+    role: 'listbox',
+    ref: listRef,
+    className: 'max-h-72 overflow-y-auto p-1',
+    children: groups.flatMap(group => [
+      jsx('div', {
+        className: 'px-2 py-1 text-xs text-(--ui-text-tertiary)',
+        children: group.label
+      }, `header-${group.label}`),
+      ...group.langs.map(lang => {
+        const i = index++
+        return jsx(LangRow, {
+          lang,
+          index: i,
+          selected: selected === lang.code,
+          favorite: favorites.has(lang.code),
+          active: i === active,
+          onSelect,
+          onToggleFav,
+          onHover: () => { if (i !== active) onActive(i) },
+          t
+        }, lang.code)
+      })
+    ])
+  })
+}
+
+function LangRow({ lang, index, selected, favorite, active, onSelect, onToggleFav, onHover, t }) {
+  return jsxs('div', {
+    role: 'option',
+    'aria-selected': selected,
+    'data-row-index': index,
+    className: `flex w-full items-center gap-1 px-2 py-1.5 text-xs cursor-pointer ${
+      active ? 'bg-(--ui-control-active-background)' : 'hover:bg-(--ui-control-active-background)'
+    }`,
+    onClick: () => onSelect(lang.code),
+    onMouseEnter: onHover,
+    children: [
+      jsx('span', { className: 'flex-1', children: lang.label }),
+      jsx('button', {
+        type: 'button',
+        className: 'shrink-0 p-0.5',
+        onClick: event => {
+          event.stopPropagation()
+          onToggleFav(lang.code)
+        },
+        title: favorite ? t('removeFavorite') : t('addFavorite'),
+        'aria-label': favorite ? t('removeFavorite') : t('addFavorite'),
+        children: jsx(Codicon, {
+          name: favorite ? 'star-full' : 'star-empty',
+          size: '0.875rem'
+        })
+      }),
+      selected && jsx('span', { className: 'text-(--ui-accent)', children: '✓' })
     ]
   })
 }
@@ -298,6 +486,12 @@ async function translateDraft(draft) {
     // Fail-open: never eat the user's message — send it untranslated.
     // Surfaced in the desktop log: the toast alone is easy to miss.
     console.warn('[translate-guard] translate REST failed:', String(error?.message || error))
+    ctx
+      .rest('/log', {
+        method: 'POST',
+        body: { kind: 'client', message: `outgoing failed: ${String(error?.message || error)}` }
+      })
+      .catch(() => {})
     host.notify({
       kind: 'warning',
       message: `Перевод недоступен — сообщение отправлено без перевода (${String(error?.message || error)})`
@@ -385,6 +579,265 @@ function startEditToggle() {
 }
 
 // --------------------------------------------------------------------------- //
+// Incoming — per-message button + auto-translate for AGENT messages.
+// The transcript exposes no plugin slot, so (same trick as the edit composer)
+// this injects into the DOM: a hover button on every assistant-message root,
+// and with auto on, a translation block under each settled non-Russian
+// message. React never manages these nodes; a re-render that drops one is
+// repaired by the observer from the storage cache.
+// --------------------------------------------------------------------------- //
+
+const IN_BTN_ATTR = 'data-tg-incoming-btn'
+const IN_STYLE_ID = 'tg-incoming-style'
+const IN_STORE_KEY = 'local.incoming'
+const IN_STORE_MAX = 100
+const SETTLE_MS = 1200
+
+const reverted = new Set() // hashes the user toggled off this session
+const settling = new WeakMap() // content el -> { len, on, lang, epoch, timer }
+let incomingEpoch = 0 // bumped when auto flips on — re-arms settled timers
+
+function hashText(text) {
+  let h = 5381
+  for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) | 0
+  return 'h' + (h >>> 0).toString(36)
+}
+
+function isMostlyRussian(text) {
+  const letters = text.match(/[a-zA-Zа-яёА-ЯЁ]/g)
+  if (!letters || letters.length < 8) return true // too little text to be worth a request
+  const cyr = text.match(/[а-яёА-ЯЁ]/g)?.length ?? 0
+  return cyr / letters.length > 0.35
+}
+
+/** Plain text of the message minus code cards / errors / status chips. */
+function extractText(el) {
+  const clone = el.cloneNode(true)
+  clone
+    .querySelectorAll(
+      "[data-slot='code-card'], [data-slot='aui_error-card'], [data-slot='aui_assistant-message-stopped'], pre"
+    )
+    .forEach(node => node.remove())
+  const blocks = Array.from(clone.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6, th, td'))
+    .map(node => (node.textContent || '').trim())
+    .filter(Boolean)
+  const text = (
+    blocks.length
+      ? blocks
+      : Array.from(clone.children).map(node => (node.textContent || '').trim()).filter(Boolean)
+  ).join('\n')
+  return text || (clone.textContent || '').trim()
+}
+
+function translationBlockOf(el) {
+  const next = el.nextElementSibling
+  return next && next.classList && next.classList.contains('tg-translation') ? next : null
+}
+
+function rememberIncoming(entry) {
+  const store = ctx.storage.get(IN_STORE_KEY, {})
+  store[`${hashText(entry.original)}:${entry.to}`] = entry
+  const keys = Object.keys(store)
+  if (keys.length > IN_STORE_MAX) {
+    for (const key of keys.slice(0, keys.length - IN_STORE_MAX)) delete store[key]
+  }
+  ctx.storage.set(IN_STORE_KEY, store)
+}
+
+function applyBlock(el, entry) {
+  if (!el.isConnected) return
+  const stale = translationBlockOf(el)
+  if (stale) stale.remove()
+  const block = document.createElement('div')
+  block.className = 'tg-translation'
+  const label = document.createElement('span')
+  label.className = 'tg-translation-label'
+  const engine = entry.engine && entry.engine !== 'cache' ? ` · ${entry.engine}` : ''
+  label.textContent = `${ctx.i18n?.t ? ctx.i18n.t('translatedBy') : 'переведено'}${engine} → ${entry.to}`
+  block.appendChild(label)
+  block.appendChild(document.createTextNode(entry.translated))
+  el.after(block)
+}
+
+function ensureIncomingStyle() {
+  if (document.getElementById(IN_STYLE_ID)) return
+  const style = document.createElement('style')
+  style.id = IN_STYLE_ID
+  // Tailwind never scans desktop-plugins — plain CSS with theme vars only.
+  style.textContent =
+    '.tg-incoming-btn{position:absolute;top:4px;right:4px;width:22px;height:22px;opacity:0;' +
+    'transition:opacity .15s ease;display:inline-flex;align-items:center;justify-content:center;' +
+    'border:0;padding:0;background:transparent;cursor:pointer;color:var(--ui-text-tertiary);' +
+    'border-radius:4px;z-index:5}' +
+    '[data-slot="aui_assistant-message-root"]:hover .tg-incoming-btn{opacity:1}' +
+    '.tg-translation{margin-top:2px;padding:6px 10px;border-left:2px solid var(--ui-stroke-secondary);' +
+    'white-space:pre-wrap;color:var(--ui-text-secondary);font-size:.92em;line-height:1.45}' +
+    '.tg-translation-label{display:block;font-size:.7rem;opacity:.6;margin-bottom:2px}'
+  document.head.appendChild(style)
+}
+
+function toggleIncoming(root, el) {
+  const block = translationBlockOf(el)
+  if (block) {
+    block.remove()
+    reverted.add(hashText(extractText(el)))
+    return
+  }
+  const text = extractText(el)
+  if (!text) return
+  const cached = ctx.storage.get(IN_STORE_KEY, {})[`${hashText(text)}:${settings.incomingTo}`]
+  if (cached) {
+    applyBlock(el, cached)
+    return
+  }
+  queueIncoming(el, text)
+}
+
+function injectIncomingButton(root, el) {
+  if (root.querySelector(`[${IN_BTN_ATTR}]`)) return
+  if (getComputedStyle(root).position === 'static') root.style.position = 'relative'
+  const title = ctx.i18n?.t ? ctx.i18n.t('incomingBtn') : 'Перевести'
+  const button = document.createElement('button')
+  button.type = 'button'
+  button.setAttribute(IN_BTN_ATTR, '')
+  button.className = 'tg-incoming-btn'
+  button.title = title
+  button.setAttribute('aria-label', title)
+  button.innerHTML = TRANSLATE_GLYPH
+  button.addEventListener('click', event => {
+    event.preventDefault()
+    event.stopPropagation()
+    toggleIncoming(root, el)
+  })
+  root.appendChild(button)
+}
+
+const queue = []
+let draining = false
+
+function queueIncoming(el, text) {
+  if (queue.some(item => item.el === el)) return
+  queue.push({ el, text })
+  void drainQueue()
+}
+
+async function drainQueue() {
+  if (draining) return
+  draining = true
+  try {
+    while (queue.length) {
+      const item = queue.shift()
+      // Fail-quiet on the auto path: breakers live on the settings page.
+      if (!item.el.isConnected || translationBlockOf(item.el)) continue
+      try {
+        const res = await ctx.rest('/translate', {
+          method: 'POST',
+          body: { text: item.text, to: settings.incomingTo },
+          timeoutMs: 35000
+        })
+        if (
+          res?.text &&
+          res.text.trim() !== item.text.trim() &&
+          item.el.isConnected &&
+          !translationBlockOf(item.el)
+        ) {
+          const entry = {
+            original: item.text,
+            translated: res.text,
+            engine: res.engine,
+            to: settings.incomingTo
+          }
+          rememberIncoming(entry)
+          applyBlock(item.el, entry)
+        }
+      } catch (error) {
+        console.warn('[translate-guard] incoming translation failed:', String(error?.message || error))
+        ctx
+          .rest('/log', {
+            method: 'POST',
+            body: { kind: 'client', message: `incoming failed: ${String(error?.message || error)}` }
+          })
+          .catch(() => {})
+      }
+    }
+  } finally {
+    draining = false
+  }
+}
+
+/** Auto path: wait until the text stops changing (stream settled), then translate. */
+function maybeAutoTranslate(root, el) {
+  if (root.querySelector('[data-message-streaming="true"]')) return
+  if (translationBlockOf(el)) return
+  const len = (el.textContent || '').length
+  const state = settling.get(el)
+  if (
+    state &&
+    state.len === len &&
+    state.on === settings.incoming &&
+    state.lang === settings.incomingTo &&
+    state.epoch === incomingEpoch
+  )
+    return
+  if (state && state.timer) clearTimeout(state.timer)
+  settling.set(el, {
+    len,
+    on: settings.incoming,
+    lang: settings.incomingTo,
+    epoch: incomingEpoch,
+    timer: setTimeout(() => settleTranslate(el), SETTLE_MS)
+  })
+}
+
+function settleTranslate(el) {
+  if (!el.isConnected || !settings.incoming || translationBlockOf(el)) return
+  const text = extractText(el)
+  if (!text || isMostlyRussian(text)) return
+  const cached = ctx.storage.get(IN_STORE_KEY, {})[`${hashText(text)}:${settings.incomingTo}`]
+  if (cached) {
+    if (!reverted.has(hashText(text))) applyBlock(el, cached)
+    return
+  }
+  if (reverted.has(hashText(text))) return
+  queueIncoming(el, text)
+}
+
+function scanIncoming() {
+  ensureIncomingStyle()
+  document.querySelectorAll('[data-slot="aui_assistant-message-content"]').forEach(el => {
+    const root = el.closest('[data-slot="aui_assistant-message-root"]')
+    if (!root) return
+    injectIncomingButton(root, el)
+    if (settings.incoming) maybeAutoTranslate(root, el)
+  })
+}
+
+function startIncoming() {
+  let queued = false
+  const schedule = () => {
+    if (queued) return
+    queued = true
+    queueMicrotask(() => {
+      queued = false
+      try {
+        scanIncoming()
+      } catch {
+        /* transcript may be mid-teardown — retry on the next mutation */
+      }
+    })
+  }
+  const observer = new MutationObserver(schedule)
+  observer.observe(document.body, { childList: true, subtree: true })
+  schedule()
+  return () => {
+    observer.disconnect()
+    document.querySelectorAll(`[${IN_BTN_ATTR}]`).forEach(node => node.remove())
+    document.querySelectorAll('.tg-translation').forEach(node => node.remove())
+    document.getElementById(IN_STYLE_ID)?.remove()
+  }
+}
+
+// --------------------------------------------------------------------------- //
 // Settings page (Settings ▸ Plugins ▸ Translate Guard)
 // --------------------------------------------------------------------------- //
 
@@ -394,6 +847,8 @@ function SettingsPage() {
   const [engines, setEngines] = useState(null)
   const [error, setError] = useState(null)
   const [cacheState, setCacheState] = useState(null)
+  const [logs, setLogs] = useState(null)
+  const [logsError, setLogsError] = useState(null)
 
   const clearCache = () => {
     setCacheState(null)
@@ -414,6 +869,24 @@ function SettingsPage() {
   }
 
   useEffect(refresh, [])
+
+  const refreshLogs = () => {
+    setLogsError(null)
+    ctx
+      .rest('/logs')
+      .then(data => setLogs((data && data.events) || []))
+      .catch(err => setLogsError(String(err?.message || err)))
+  }
+
+  const clearLogs = () => {
+    setLogs(null)
+    ctx
+      .rest('/logs/clear', { method: 'POST' })
+      .then(() => setLogs([]))
+      .catch(err => setLogsError(String(err?.message || err)))
+  }
+
+  useEffect(refreshLogs, [])
 
   return jsxs('div', {
     className: 'flex max-w-xl flex-col gap-4 p-1 text-sm',
@@ -462,6 +935,57 @@ function SettingsPage() {
                     SelectItem,
                     { value: lang.code, children: lang.label },
                     lang.code
+                  )
+                )
+              })
+            ]
+          })
+        ]
+      }),
+      jsx('div', {
+        className: 'flex items-center justify-between gap-3',
+        children: [
+          jsx('div', {
+            children: [
+              jsx('div', { className: 'font-medium', children: t('incomingAuto') }),
+              jsx('div', {
+                className: 'text-xs text-(--ui-text-tertiary)',
+                children: t('incomingAutoHint')
+              })
+            ]
+          }),
+          jsx(Switch, {
+            checked: current.incoming,
+            onCheckedChange: value => saveSettings({ incoming: value })
+          })
+        ]
+      }),
+      jsx('div', {
+        className: 'flex items-center justify-between gap-3',
+        children: [
+          jsx('div', {
+            children: [
+              jsx('div', { className: 'font-medium', children: t('incomingLanguage') }),
+              jsx('div', {
+                className: 'text-xs text-(--ui-text-tertiary)',
+                children: t('incomingLanguageHint')
+              })
+            ]
+          }),
+          jsx(Select, {
+            value: current.incomingTo,
+            onValueChange: value => saveSettings({ incomingTo: value }),
+            children: [
+              jsx(SelectTrigger, {
+                className: 'w-40',
+                children: jsx(SelectValue, {})
+              }),
+              jsx(SelectContent, {
+                children: LANGS.map(lang =>
+                  jsx(
+                    SelectItem,
+                    { value: lang.code, children: lang.label },
+                    `in-${lang.code}`
                   )
                 )
               })
@@ -552,6 +1076,76 @@ function SettingsPage() {
             ]
           })
         ]
+      }),
+      jsxs('div', {
+        className: 'flex flex-col gap-1.5',
+        children: [
+          jsxs('div', {
+            className: 'flex items-center justify-between',
+            children: [
+              jsx('div', { className: 'font-medium', children: t('logs') }),
+              jsxs('div', {
+                className: 'flex items-center gap-1',
+                children: [
+                  jsx('button', {
+                    type: 'button',
+                    className:
+                      'rounded-md px-2 py-0.5 text-xs text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover)',
+                    onClick: refreshLogs,
+                    children: t('refresh')
+                  }),
+                  jsx('button', {
+                    type: 'button',
+                    className:
+                      'rounded-md px-2 py-0.5 text-xs text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover)',
+                    onClick: clearLogs,
+                    children: t('clearLogs')
+                  })
+                ]
+              })
+            ]
+          }),
+          jsx('div', {
+            className: 'text-xs text-(--ui-text-tertiary)',
+            children: t('logsHint')
+          }),
+          logsError &&
+            jsx('div', { className: 'text-xs text-red-500', children: `${t('logsFailed')}: ${logsError}` }),
+          logs && !logs.length && jsx('div', { className: 'text-xs text-(--ui-text-tertiary)', children: t('logsEmpty') }),
+          logs &&
+            logs.length > 0 &&
+            jsx('div', {
+              className: 'flex flex-col gap-0.5',
+              style: { maxHeight: '20rem', overflowY: 'auto' },
+              children: logs.map((event, index) =>
+                jsxs(
+                  'div',
+                  {
+                    className:
+                      'flex items-start gap-2 rounded-md border border-(--ui-stroke-secondary) px-2 py-1 text-xs',
+                    children: [
+                      jsx('span', {
+                        className: 'shrink-0 opacity-60',
+                        children: new Date((event.ts || 0) * 1000).toLocaleTimeString()
+                      }),
+                      jsx('span', {
+                        className:
+                          event.kind === 'error'
+                            ? 'text-red-500'
+                            : event.kind === 'engine'
+                              ? 'text-amber-500'
+                              : 'opacity-80',
+                        children: event.message
+                      }),
+                      event.engine &&
+                        jsx('span', { className: 'ml-auto shrink-0 opacity-60', children: event.engine })
+                    ]
+                  },
+                  `${event.ts}-${index}`
+                )
+              )
+            })
+        ]
       })
     ]
   })
@@ -564,7 +1158,7 @@ export default {
   name: 'Translate Guard',
   register(pluginCtx) {
     ctx = pluginCtx
-    settings = ctx.storage.get('local.settings', { enabled: true, to: 'en' })
+    settings = { ...DEFAULTS, ...ctx.storage.get('local.settings', {}) }
 
     ctx.i18n.register({
       en: {
@@ -573,6 +1167,12 @@ export default {
         autoTranslateHint: 'Your message is translated before sending; the chat shows the translation.',
         language: 'Translate to',
         languageHint: 'Where your Russian messages are translated.',
+        searchLanguage: 'Search languages…',
+        noLanguagesFound: 'No languages found',
+        favorites: 'Favorites',
+        allLanguages: 'All languages',
+        addFavorite: 'Add to favorites',
+        removeFavorite: 'Remove from favorites',
         engines: 'Translation engines',
         enginesHint: 'Cascade: Google → Mozhi → SimplyTranslate → Lingva → MyMemory. A closed breaker means the engine recently failed and is being skipped.',
         engineOpen: 'failing',
@@ -584,7 +1184,19 @@ export default {
         cacheHint: 'Successful translations are cached for 7 days; clearing makes the next send ask the engines again.',
         clearCache: 'Clear cache',
         cacheCleared: 'Cache cleared',
-        cacheClearFailed: 'Could not clear the cache'
+        cacheClearFailed: 'Could not clear the cache',
+        incomingBtn: 'Translate message',
+        incomingAuto: 'Auto-translate agent messages',
+        incomingAutoHint: 'Agent replies are translated and shown under the original; the button on a message toggles it manually.',
+        incomingLanguage: 'Incoming target language',
+        incomingLanguageHint: 'Language agent messages are translated to.',
+        incomingAutoMenu: 'Auto-translate incoming',
+        translatedBy: 'translated',
+        logs: 'Journal',
+        logsHint: 'Last 100 events: translations, engine failures, errors. Interface-side failures are posted here too.',
+        clearLogs: 'Clear journal',
+        logsEmpty: 'No events yet',
+        logsFailed: 'Could not load the journal'
       },
       ru: {
         menuTip: 'Настройки перевода',
@@ -592,6 +1204,12 @@ export default {
         autoTranslateHint: 'Сообщение переводится перед отправкой; в чате показывается перевод.',
         language: 'Переводить на',
         languageHint: 'Язык, на который переводятся ваши русские сообщения.',
+        searchLanguage: 'Поиск языков…',
+        noLanguagesFound: 'Языки не найдены',
+        favorites: 'Избранные',
+        allLanguages: 'Все языки',
+        addFavorite: 'Добавить в избранное',
+        removeFavorite: 'Убрать из избранного',
         engines: 'Движки перевода',
         enginesHint: 'Каскад: Google → Mozhi → SimplyTranslate → Lingva → MyMemory. «Проблема» — движок недавно отвалился и пока пропускается.',
         engineOpen: 'проблема',
@@ -603,7 +1221,19 @@ export default {
         cacheHint: 'Удачные переводы кэшируются на 7 дней; после очистки следующий запрос снова спросит движки.',
         clearCache: 'Очистить кэш',
         cacheCleared: 'Кэш очищен',
-        cacheClearFailed: 'Не удалось очистить кэш'
+        cacheClearFailed: 'Не удалось очистить кэш',
+        incomingBtn: 'Перевести сообщение',
+        incomingAuto: 'Автоперевод сообщений агентов',
+        incomingAutoHint: 'Ответы агентов переводятся и показываются под оригиналом; кнопка на сообщении переключает вручную.',
+        incomingLanguage: 'Язык входящих',
+        incomingLanguageHint: 'Язык, на который переводятся сообщения агентов.',
+        incomingAutoMenu: 'Автоперевод входящих',
+        translatedBy: 'переведено',
+        logs: 'Журнал',
+        logsHint: 'Последние 100 событий: переводы, сбои движков, ошибки. Сюда же попадают сбои интерфейса.',
+        clearLogs: 'Очистить журнал',
+        logsEmpty: 'Событий пока нет',
+        logsFailed: 'Не удалось загрузить журнал'
       },
       zh: {
         menuTip: '翻译设置',
@@ -611,6 +1241,12 @@ export default {
         autoTranslateHint: '消息在发送前会先翻译；对话中显示的是译文。',
         language: '翻译为',
         languageHint: '你的俄语消息会被翻译成的语言。',
+        searchLanguage: '搜索语言…',
+        noLanguagesFound: '未找到语言',
+        favorites: '收藏',
+        allLanguages: '所有语言',
+        addFavorite: '添加到收藏',
+        removeFavorite: '从收藏中移除',
         engines: '翻译引擎',
         enginesHint: '级联顺序：Google → Mozhi → SimplyTranslate → Lingva → MyMemory。某项显示「异常」表示该引擎最近失败，暂时被跳过。',
         engineOpen: '异常',
@@ -622,7 +1258,19 @@ export default {
         cacheHint: '成功的翻译会缓存 7 天；清除后下一次发送会重新请求引擎。',
         clearCache: '清除缓存',
         cacheCleared: '缓存已清除',
-        cacheClearFailed: '清除缓存失败'
+        cacheClearFailed: '清除缓存失败',
+        incomingBtn: '翻译消息',
+        incomingAuto: '自动翻译智能体消息',
+        incomingAutoHint: '智能体的回复会自动翻译并显示在原文下方；消息上的按钮可手动切换。',
+        incomingLanguage: '接收译文语言',
+        incomingLanguageHint: '智能体消息翻译成的语言。',
+        incomingAutoMenu: '自动翻译接收消息',
+        translatedBy: '已翻译',
+        logs: '日志',
+        logsHint: '最近 100 条事件：翻译、引擎故障、错误。界面侧的失败也会记录在这里。',
+        clearLogs: '清空日志',
+        logsEmpty: '暂无事件',
+        logsFailed: '无法加载日志'
       }
     })
 
@@ -647,5 +1295,6 @@ export default {
     })
 
     ctx.onDispose(startEditToggle())
+    ctx.onDispose(startIncoming())
   }
 }

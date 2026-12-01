@@ -67,6 +67,17 @@ _MYMEMORY_QUOTA_RE = re.compile(
     r"MYMEMORY WARNING|YOU USED ALL|QUERY\.LENGTH|LIMIT\.EXCEEDED|MAX\.ALLOWED", re.I
 )
 
+# Ring buffer of recent events, surfaced on the settings-page journal
+# (oldest last, capped — diagnostics for "why did nothing translate").
+_LOG: list[dict[str, Any]] = []
+_LOG_MAX = 100
+
+
+def _log(kind: str, message: str, **extra: Any) -> None:
+    _LOG.append({"ts": round(time.time(), 3), "kind": kind, "message": message[:300], **extra})
+    if len(_LOG) > _LOG_MAX:
+        del _LOG[: len(_LOG) - _LOG_MAX]
+
 # --------------------------------------------------------------------------- #
 # Preprocessor — protect URLs, @handles, $tickers with §N§ placeholders
 # (TweetTranslator TextPreprocessor, minus the Twitter-crypto glossary which
@@ -324,10 +335,12 @@ async def _cascade(text: str, to_lang: str) -> tuple[str, str]:
                 result = await fn(client, text, to_lang)
             except _RateLimited as exc:
                 _breaker_fail(key)
+                _log("engine", f"{key}: {exc}")
                 errors.append(f"{key}: {exc}")
                 continue
             except Exception as exc:
                 _breaker_fail(key)
+                _log("engine", f"{key}: {exc}")
                 errors.append(f"{key}: {exc}")
                 continue
             elapsed_ms = int((time.perf_counter() - started) * 1000)
@@ -349,6 +362,7 @@ async def translate(req: TranslateRequest) -> TranslateResponse:
     cache_key = f"{to_lang}:{text}"
     cached = _cache_get(cache_key)
     if cached is not None:
+        _log("translate", f"→ {to_lang}: {text[:80]}", engine="cache", ms=0, cached=True)
         return TranslateResponse(text=cached, engine="cache", ms=0, cached=True)
 
     started = time.perf_counter()
@@ -364,12 +378,14 @@ async def translate(req: TranslateRequest) -> TranslateResponse:
             if results:
                 errors.append(str(exc))
                 break
+            _log("error", f"all engines failed ({to_lang}): {exc}")
             raise HTTPException(status_code=502, detail=f"all engines failed: {exc}") from exc
         results.append(_postprocess(translated, placeholders))
 
     merged = " ".join(r for r in results if r).strip() or text
     ms = int((time.perf_counter() - started) * 1000)
     _cache_put(cache_key, merged)
+    _log("translate", f"→ {to_lang}: {text[:80]}", engine=engine_used, ms=ms, cached=False)
     return TranslateResponse(text=merged, engine=engine_used, ms=ms, cached=False)
 
 
@@ -378,6 +394,32 @@ async def clear_cache() -> dict[str, int]:
     """Drop every cached translation — the settings page button."""
     removed = len(_CACHE)
     _CACHE.clear()
+    _log("cache", f"cache cleared: {removed}")
+    return {"cleared": removed}
+
+
+class ClientLogRequest(BaseModel):
+    kind: str = "client"
+    message: str
+
+
+@router.post("/log")
+async def add_client_log(req: ClientLogRequest) -> dict[str, int]:
+    """Renderer-side event (REST failure, queue error) into the same journal."""
+    _log(req.kind or "client", req.message)
+    return {"total": len(_LOG)}
+
+
+@router.get("/logs")
+async def logs() -> dict[str, Any]:
+    """Recent events, oldest last — rendered on the settings page."""
+    return {"events": list(_LOG)}
+
+
+@router.post("/logs/clear")
+async def clear_logs() -> dict[str, int]:
+    removed = len(_LOG)
+    _LOG.clear()
     return {"cleared": removed}
 
 
