@@ -50,6 +50,15 @@ hermes plugins enable translate-guard
 Then restart the app, or run **⌘K → Reload desktop plugins**, so the desktop half is
 materialized.
 
+## Verify the install
+
+Four checks, in order — each one fails loudly if the half it covers is missing:
+
+1. `hermes plugins list --plain` shows `enabled … 1.4.1 translate-guard`. If it says `disabled`, run `hermes plugins enable translate-guard` and restart the app.
+2. **Settings ▸ Plugins ▸ Translate Guard** opens and shows both switches, the language pickers and the engine list with `closed` state. Empty engine list = the backend route did not mount: restart the app.
+3. The **▾** menu next to the composer opens and lists 108 languages.
+4. Type a sentence, click **▾ ▸ Auto-translate: on**, send it. The chat should show the target language; **Settings ▸ Plugins ▸ Translate Guard ▸ journal** records the translation with the engine that answered (`google`, `mozhi`, …). If the message went out untranslated, the journal shows the failure — usually no network to the engines.
+
 ## Usage
 
 - The **▾** button sits to the right of the send button in the composer.
@@ -89,7 +98,7 @@ for a message, turn auto-translate off before sending.
 plugin.yaml              ← Hermes plugin manifest
 __init__.py              ← agent-side entry point (registers the dashboard API)
 dashboard/manifest.json  ← dashboard/API declaration (hidden tab, REST only)
-dashboard/plugin_api.py  ← FastAPI router: POST /translate (+ /health, /engines)
+dashboard/plugin_api.py  ← FastAPI router: POST /translate (+ /engines, /cache/clear, /logs)
 desktop/plugin.js        ← desktop half: composer menu, send middleware, edit toggle, settings page
 ```
 
@@ -109,11 +118,11 @@ keeps the plugin a **single** entry in the plugins list.
 { "text": "hi, how are you?", "engine": "google", "ms": 412, "cached": false }
 ```
 
-`GET /api/plugins/translate-guard/health` — engine circuit-breaker state.
+`GET /api/plugins/translate-guard/engines` — engine circuit-breaker state. Also `POST /cache/clear`, `GET /logs`, `POST /logs/clear`.
 
 ## Requirements
 
-- Hermes Agent with plugin support (desktop app or CLI).
+- Hermes Agent **0.21.6 or newer** with plugin support (desktop app or CLI) — the settings page uses `ctx.registerSettingsPage`, added in that release.
 - Python 3.10+ (uses the Hermes runtime; `httpx` and `fastapi` ship with it).
 - Network access to the translation engines listed above.
 

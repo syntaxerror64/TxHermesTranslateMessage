@@ -45,6 +45,15 @@ hermes plugins enable translate-guard
 
 然后重启应用，或执行 **⌘K → Reload desktop plugins**，让桌面端部分完成物化（materialize）。
 
+## 安装自检
+
+按顺序做四项检查，对应部分缺失时都会明显失败：
+
+1. `hermes plugins list --plain` 显示 `enabled … 1.4.1 translate-guard`；若为 `disabled`，执行 `hermes plugins enable translate-guard` 并重启应用。
+2. **设置 ▸ 插件 ▸ Translate Guard** 能打开，显示两个开关、语言选择器和引擎列表（状态 `closed`）。引擎列表为空说明后端路由未挂载：重启应用。
+3. 输入框旁的 **▾** 菜单能打开并列出 108 种语言。
+4. 输入一句话，打开 **▾ ▸ 自动翻译** 并发送。对话中应显示译文；设置页的**日志**会记录这次翻译及应答的引擎（`google`、`mozhi` 等）。若消息未翻译就发出，日志里会写明原因，通常是网络到不了引擎。
+
 ## 使用
 
 - 输入框里，发送按钮右侧就是 **▾** 按钮。
@@ -74,7 +83,7 @@ hermes plugins enable translate-guard
 plugin.yaml              ← Hermes 插件清单
 __init__.py              ← Agent 端入口（注册 dashboard API）
 dashboard/manifest.json  ← API 声明（隐藏标签页，只提供 REST）
-dashboard/plugin_api.py  ← FastAPI 路由：POST /translate（另有 /health、/engines、/cache/clear）
+dashboard/plugin_api.py  ← FastAPI 路由：POST /translate（另有 /engines、/cache/clear、/logs）
 desktop/plugin.js        ← 桌面端：输入框菜单、发送中间件、编辑框切换、设置页
 ```
 
@@ -92,7 +101,7 @@ desktop/plugin.js        ← 桌面端：输入框菜单、发送中间件、编
 { "text": "hi, how are you?", "engine": "google", "ms": 412, "cached": false }
 ```
 
-`GET /api/plugins/translate-guard/health` — 引擎熔断器状态。
+`GET /api/plugins/translate-guard/engines` — 引擎熔断器状态。另有 `POST /cache/clear`、`GET /logs`、`POST /logs/clear`。
 
 `POST /api/plugins/translate-guard/cache/clear` — 清空翻译缓存，返回 `{"cleared": N}`。
 

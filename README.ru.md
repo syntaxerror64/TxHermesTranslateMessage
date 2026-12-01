@@ -51,6 +51,15 @@ hermes plugins enable translate-guard
 Затем перезапустите приложение или выполните **⌘K → Reload desktop plugins**, чтобы
 материализовалась desktop-половина.
 
+## Проверка установки
+
+Четыре проверки по порядку — каждая падает заметно, если соответствующая половина не встала:
+
+1. `hermes plugins list --plain` показывает `enabled … 1.4.1 translate-guard`. Если `disabled` — `hermes plugins enable translate-guard` и перезапуск приложения.
+2. **Настройки ▸ Плагины ▸ Translate Guard** открывается: оба переключателя, выбор языков и список движков в состоянии `closed`. Пустой список движков = бэкенд-роут не смонтировался: перезапустить приложение.
+3. Меню **▾** рядом с композером открывается и показывает 108 языков.
+4. Написать фразу, включить **▾ ▸ Автоперевод**, отправить. В чате должен быть перевод; в **журнале** на странице настроек появляется запись с движком, который ответил (`google`, `mozhi`, …). Если ушло без перевода — в журнале будет причина, обычно нет сети до движков.
+
 ## Как пользоваться
 
 - Кнопка **▾** стоит справа от кнопки отправки в композере.
@@ -90,7 +99,7 @@ SimplyTranslate, Lingva или MyMemory). Больше ничего с маши�
 plugin.yaml              ← манифест плагина Hermes
 __init__.py              ← агентная точка входа (регистрирует dashboard API)
 dashboard/manifest.json  ← объявление API (скрытая вкладка, только REST)
-dashboard/plugin_api.py  ← FastAPI-роутер: POST /translate (+ /health, /engines)
+dashboard/plugin_api.py  ← FastAPI-роутер: POST /translate (+ /engines, /cache/clear, /logs)
 desktop/plugin.js        ← desktop-половина: меню композера, middleware отправки,
                             переключатель в редактировании, страница настроек
 ```
@@ -111,11 +120,11 @@ Desktop-половину не копируют руками: приложени�
 { "text": "hi, how are you?", "engine": "google", "ms": 412, "cached": false }
 ```
 
-`GET /api/plugins/translate-guard/health` — состояние circuit breaker'ов движков.
+`GET /api/plugins/translate-guard/engines` — состояние circuit breaker'ов движков. Также `POST /cache/clear`, `GET /logs`, `POST /logs/clear`.
 
 ## Требования
 
-- Hermes Agent с поддержкой плагинов (desktop-приложение или CLI).
+- Hermes Agent **0.21.6 или новее** с поддержкой плагинов (desktop-приложение или CLI) — страница настроек использует `ctx.registerSettingsPage`, появившийся в этом релизе.
 - Python 3.10+ (используется рантайм Hermes; `httpx` и `fastapi` в нём уже есть).
 - Сетевой доступ к перечисленным движкам перевода.
 
